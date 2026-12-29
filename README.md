@@ -22,12 +22,28 @@ Uygulama, şu anda tek bir sabit model kullanır; arayüzde model seçimi bulunm
 ## Özellikler
 
 - **Türkçe Desteği:** `facebook/mms-tts-tur` modeli ile optimize edilmiş doğal ses sentezi.
-- **PDF / DOCX Dosya Desteği:** `.pdf` ve `.docx` belgelerini yükleyip metni otomatik çıkararak doğrudan seslendirebilme.
-- **Hız Kontrolü:** Konuşma hızını 0.5x ile 2.0x arasında ayarlayabilme.
+- **Dosya Desteği:** PDF, DOCX, EPUB, TXT ve Markdown (en fazla 20 MB, karakter sınırı yok).
+- **Bölüm Bölüm MP3:** Her bölüm ayrı dosya olur ve biter bitmez indirilebilir; sonunda tümü ZIP olarak alınabilir.
+- **Kaldığı Yerden Devam:** Yarıda kalan işte, aynı dosya ve ayarlarla yeniden başlatınca biten bölümler tekrar üretilmez.
 - **Uzun Metin İşleme:** Metni anlamlı parçalara (chunk) bölerek prosodiyi korur ve bellek hatalarını önler.
 - **Deterministik Çıktı:** Seed (tohum) değeri ile aynı metinden her zaman aynı sesin üretilmesini sağlar.
 - **Hızlı Kurulum:** `uv` ile saniyeler içinde çalışma ortamı hazırlama.
 - **Web Arayüzü:** Gradio tabanlı kullanıcı dostu arayüz.
+
+## Bölümler nasıl belirlenir?
+
+| Dosya | Kaynak |
+| --- | --- |
+| DOCX | Başlık 1 / Başlık 2 stilleri |
+| PDF | Yer imleri (içindekiler) |
+| EPUB | Kitabın kendi bölüm dosyaları |
+| TXT, MD | `#` / `##` başlıkları, "BÖLÜM 1", "Birinci Bölüm", "Önsöz" gibi satırlar |
+
+Başlık bulunamazsa veya bir bölüm 20.000 karakterden uzunsa metin paragraf ve cümle sınırlarından bölünür.
+Taranmış (resim) PDF'ler desteklenmez.
+
+MP3 dosyaları `cache/jobs` altında tutulur. Toplam boyut 1000 MB'ı geçince en eski işler silinir. Hugging Face
+Space yeniden başlatıldığında bu dosyalar kaybolabilir.
 
 ## Kurulum
 
@@ -104,7 +120,7 @@ uv run ruff format app main.py
 | `torch` | Derin öğrenme arka ucu |
 | `nltk` | Metin işleme ve cümle bölme |
 | `gradio` | Web arayüzü |
-| `pydub` | Ses işleme |
+| `pydub` | ffmpeg yolunu bulma |
 | `pypdf` | PDF dosyalarından metin çıkarma |
 | `python-docx` | DOCX (Word) dosyalarından metin çıkarma |
 | `tenacity` | Retry mekanizması |

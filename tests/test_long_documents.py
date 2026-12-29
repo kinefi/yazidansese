@@ -1,0 +1,157 @@
+import os
+import re
+import zipfile
+from types import SimpleNamespace
+
+import docx
+import pytest
+import torch
+
+from app import jobs
+from app.document_processing import extract_sections_from_file
+from app.sections import Section, finalize_sections, sections_from_plain_text, split_text
+from app.text_processing import clean_text, convert_numbers_to_words
+
+BODY = "Bu bölümün metni burada yer alıyor ve yeterince uzun olmalı. " * 6
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        ("1.000 kişi", "bin kişi"),
+        ("2.500.000", "ikimilyonbeşyüzbin"),
+        ("3,05", "üç virgül sıfır beş"),
+        ("12.03.2024", "oniki Mart ikibinyirmidört"),
+        ("saat 14.30'da", "saat ondört otuz'da"),
+        ("09:05", "dokuz sıfır beş"),
+        ("sürüm 1.2.3", "sürüm bir nokta iki nokta üç"),
+        ("2. Bölüm", "ikinci Bölüm"),
+        ("Yıl 2024.", "Yıl ikibinyirmidört."),
+    ],
+)
+def test_turkish_numbers(source, expected):
+    assert convert_numbers_to_words(source) == expected
+
+
+def test_clean_text_keeps_paragraphs_and_joins_hyphenation():
+    assert clean_text("BÖLÜM\n\nBu kita-\nbın\nsayfası.") == "BÖLÜM\nBu kitabın sayfası."
+
+
+def test_plain_text_is_split_at_headings():
+    text = f"Önsöz\n\n{BODY}\n\nBÖLÜM 1\n{BODY}\n\n## İkinci Kısım\n{BODY}"
+    sections = finalize_sections(sections_from_plain_text(text))
+    assert [s.title for s in sections] == ["Önsöz", "BÖLÜM 1", "İkinci Kısım"]
+
+
+def test_long_sections_are_split_without_losing_words():
+    text = "Kısa bir cümle daha. " * 500
+    pieces = split_text(text, 1000)
+    assert all(len(p) <= 1000 for p in pieces)
+    assert " ".join(pieces).split() == text.split()
+    titles = [s.title for s in finalize_sections([Section("A", text)], max_chars=6000)]
+    assert titles == ["A (1/2)", "A (2/2)"]
+
+
+def test_docx_headings_become_sections(tmp_path):
+    document = docx.Document()
+    for title in ("Giriş", "Sonuç"):
+        document.add_heading(title, level=1)
+        document.add_paragraph(BODY)
+    path = tmp_path / "a.docx"
+    document.save(path)
+    assert [s.title for s in extract_sections_from_file(str(path))] == ["Giriş", "Sonuç"]
+
+
+def test_epub_chapters(tmp_path):
+    path = tmp_path / "kitap.epub"
+    opf = (
+        '<package xmlns="http://www.idpf.org/2007/opf"><manifest>'
+        '<item id="a" href="a.xhtml"/><item id="b" href="b.xhtml"/></manifest>'
+        '<spine><itemref idref="a"/><itemref idref="b"/></spine></package>'
+    )
+    container = (
+        '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>'
+    )
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("META-INF/container.xml", container)
+        archive.writestr("O/c.opf", opf)
+        for name in ("a", "b"):
+            archive.writestr(f"O/{name}.xhtml", f"<html><body><h1>Bölüm {name}</h1><p>{BODY}</p></body></html>")
+    assert [s.title for s in extract_sections_from_file(str(path))] == ["Bölüm a", "Bölüm b"]
+
+
+def test_pdf_bookmarks_become_sections_and_headers_are_removed(tmp_path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = str(tmp_path / "a.pdf")
+    pdf = canvas.Canvas(path)
+    for number in range(1, 5):
+        pdf.bookmarkPage(f"p{number}")
+        pdf.addOutlineEntry(f"Chapter {number}", f"p{number}")
+        pdf.drawString(50, 800, "Running Header")
+        pdf.drawString(50, 750, f"Chapter {number}")
+        for line in range(5):
+            pdf.drawString(50, 700 - line * 20, "This is an ordinary line of body text in the chapter.")
+        pdf.drawString(300, 30, str(number))
+        pdf.showPage()
+    pdf.save()
+    sections = extract_sections_from_file(path)
+    assert [s.title for s in sections] == [f"Chapter {n}" for n in range(1, 5)]
+    assert not any("Running Header" in s.text for s in sections)
+
+
+@pytest.fixture(autouse=True)
+def _no_nltk_download(monkeypatch):
+    monkeypatch.setattr("nltk.sent_tokenize", lambda text, language: re.split(r"(?<=[.!?]) ", text))
+
+
+class _Inputs(dict):
+    def to(self, _device):
+        return self
+
+
+def _fake_model(fail_on: str | None = None):
+    def tokenizer(chunk, return_tensors):
+        if fail_on and fail_on in chunk:
+            raise RuntimeError("boom")
+        return _Inputs(input_ids=torch.ones((1, 3)))
+
+    class Model:
+        config = SimpleNamespace(sampling_rate=16000)
+
+        def __call__(self, **_inputs):
+            return SimpleNamespace(waveform=torch.zeros((1, 1600)))
+
+    return Model(), tokenizer
+
+
+def test_job_resumes_after_failure(tmp_path):
+    sections = [Section("Bir", "Elma."), Section("İki", "Armut."), Section("Boş", "123")]
+    directory = str(tmp_path / "job")
+
+    with pytest.raises(RuntimeError):
+        list(jobs.run_job(sections, [0, 1], directory, *_fake_model(fail_on="Armut"), normalize=False))
+    assert [f for f in os.listdir(directory)] == ["001-Bir.mp3"]  # no partial files
+
+    last = list(jobs.run_job(sections, [0, 1], directory, *_fake_model(), normalize=False))[-1]
+    assert [os.path.basename(f) for f in last.files] == ["001-Bir.mp3", "002-Iki.mp3"]
+    assert last.reused == 1
+
+    with zipfile.ZipFile(jobs.build_zip(last.files, directory)) as archive:
+        assert archive.namelist() == ["001-Bir.mp3", "002-Iki.mp3"]
+
+
+def test_stopping_a_job_leaves_no_partial_file(tmp_path):
+    directory = str(tmp_path / "job")
+    run = jobs.run_job([Section("A", "Bir cümle. " * 200)], [0], directory, *_fake_model(), normalize=False)
+    next(run)
+    run.close()
+    assert os.listdir(directory) == []
+
+
+def test_prune_keeps_active_job(tmp_path):
+    for name in ("old", "current"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "a.mp3").write_bytes(b"0" * 2048)
+    jobs.prune_jobs(str(tmp_path), 0.001, keep=str(tmp_path / "current"), min_idle_seconds=0)
+    assert os.listdir(tmp_path) == ["current"]

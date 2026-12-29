@@ -1,20 +1,17 @@
 import json
 import os
 import re
+import unicodedata
 from functools import lru_cache
-
-from app.logger import logger
 
 import nltk
 import requests
-from langdetect import DetectorFactory, detect
-from langdetect.lang_detect_exception import LangDetectException
-from num2words import num2words  # New import for number-to-word conversion
+from num2words import num2words
+
+from app.logger import logger
 
 from .constants import ACRONYMS_URL
 
-# Set seed for reproducible language detection
-DetectorFactory.seed = 42
 
 def _load_acronyms_from_json(file_path: str) -> dict:
     """Loads acronyms from a JSON file."""
@@ -77,82 +74,105 @@ def setup_nltk():
             nltk.download(package)
 
 
-def detect_language(text: str) -> str:
-    """Detects the language of the text, falling back to 'tr'."""
-    if not text or not text.strip():
-        return "tr"
-    try:
-        return detect(text)
-    except LangDetectException:
-        return "tr"
+_MONTHS = (
+    "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
+    "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık",
+)
 
-def convert_numbers_to_words(text: str, lang: str = 'tr') -> str:
-    """Converts numbers in text to their word representation."""
-    # Find all numbers (integers and floats) in the text
-    # This regex matches integers, decimals, and numbers with commas (Turkish style)
-    def replace_number(match):
-        raw_num = match.group(0)
-        
-        # Handle language specific number formatting
-        if lang == 'en':
-            # In English, commas are usually thousands separators (1,000 -> 1000)
-            num_str = raw_num.replace(',', '')
-        else:
-            # In Turkish, commas are decimal separators (1,5 -> 1.5)
-            num_str = raw_num.replace(',', '.')
 
-        try:
-            if '.' in num_str:
-                # Handle floats
-                integer_part, decimal_part = num_str.split('.')
-                integer_words = num2words(int(integer_part), lang=lang)
-                decimal_words = num2words(int(decimal_part), lang=lang) if decimal_part else ""
-                
-                # Language-specific decimal separator pronunciation
-                sep = " virgül " if lang == "tr" else " point "
-                return f"{integer_words}{sep}{decimal_words}" if decimal_words else integer_words
-            else:
-                # Handle integers
-                return num2words(int(num_str), lang=lang)
-        except (ValueError, NotImplementedError):
-            return match.group(0) # Return original if conversion fails
-    
-    # Regex to find numbers, including those with commas as decimal separators
-    # It's important to handle numbers that might be part of other words or punctuation carefully.
-    # This regex tries to capture standalone numbers.
-    text = re.sub(r'\b\d+([.,]\d+)?\b', replace_number, text)
-    return text
+def _cardinal(digits: str) -> str:
+    """Spells out a string of digits, keeping leading zeros audible."""
+    zeros = len(digits) - len(digits.lstrip("0"))
+    if zeros == len(digits):
+        zeros -= 1
+    return " ".join(["sıfır"] * zeros + [num2words(int(digits[zeros:]), lang="tr")])
+
+
+def _replace_date(match: re.Match) -> str:
+    day, month, year = (int(group) for group in match.groups())
+    if not (1 <= day <= 31 and 1 <= month <= 12):
+        return match.group(0)
+    return f"{num2words(day, lang='tr')} {_MONTHS[month - 1]} {num2words(year, lang='tr')}"
+
+
+def _replace_time(match: re.Match) -> str:
+    prefix, hour, minute = match.group(1) or "", match.group(2), match.group(3)
+    spoken = num2words(int(hour), lang="tr")
+    if minute != "00":
+        spoken += " " + _cardinal(minute)
+    return prefix + spoken
+
+
+def _replace_number(match: re.Match) -> str:
+    integer_part, _, decimal_part = match.group(0).partition(",")
+    words = _cardinal(integer_part.replace(".", ""))
+    if decimal_part:
+        words += " virgül " + _cardinal(decimal_part)
+    return words
+
+
+def convert_numbers_to_words(text: str) -> str:
+    """Converts Turkish-formatted numbers, dates and times to words.
+
+    "." separates thousands and "," marks decimals.
+    """
+    # Dates: 12.03.2024 or 12/03/2024
+    text = re.sub(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", _replace_date, text)
+    # Times: 14:30 anywhere, 14.30 only after the word "saat"
+    text = re.sub(r"\b()([01]?\d|2[0-3]):([0-5]\d)\b", _replace_time, text)
+    text = re.sub(r"\b([Ss]aat\s+)([01]?\d|2[0-3])\.([0-5]\d)\b", _replace_time, text)
+    # Ordinals before common heading words: "2. Bölüm" -> "ikinci Bölüm"
+    text = re.sub(
+        r"\b(\d{1,3})\.\s+(?=(?:Bölüm|BÖLÜM|Kısım|KISIM|yüzyıl)\b)",
+        lambda m: num2words(int(m.group(1)), to="ordinal", lang="tr") + " ",
+        text,
+    )
+    # Dotted sequences such as version numbers: 1.2.3 -> "bir nokta iki nokta üç"
+    text = re.sub(
+        r"\b(?!\d{1,3}(?:\.\d{3})+(?![\d.]\d))\d+(?:\.\d+)+\b",
+        lambda m: " nokta ".join(_cardinal(part) for part in m.group(0).split(".")),
+        text,
+    )
+    # Integers and decimals, with optional "." thousands separators
+    return re.sub(r"\b(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?\b", _replace_number, text)
+
+
+def _load_acronyms() -> dict:
+    project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    acronyms = _load_acronyms_from_json(os.path.join(project_root, "acronyms.json"))
+    return acronyms or _load_acronyms_from_url(ACRONYMS_URL)
+
 
 def clean_text(text: str, normalize: bool = True) -> str:
-    """Normalize article-style text into a more TTS-friendly form."""
+    """Normalize text into a TTS-friendly form, one paragraph per line.
+
+    Paragraphs are separated by blank lines in the input. Single line breaks are
+    treated as line wrapping.
+    """
     if not text:
         return ""
 
-    if normalize:
-        lang = detect_language(text)
+    text = unicodedata.normalize("NFC", text).replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\u00ad", "")
+    # Re-join words hyphenated across a line break: "kita-\nbın" -> "kitabın"
+    text = re.sub(r"(?<=[^\W\d_])-[ \t]*\n[ \t]*(?=[a-zçğıöşü])", "", text)
+    text = re.sub(r"https?://\S+", "", text)
+    acronyms = _load_acronyms() if normalize else {}
 
-        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        local_acronyms_path = os.path.join(project_root, "acronyms.json")
-        acronym_dict = _load_acronyms_from_json(local_acronyms_path)
-        if not acronym_dict:
-            acronym_dict = _load_acronyms_from_url(ACRONYMS_URL)
+    paragraphs = []
+    for paragraph in re.split(r"\n\s*\n", text):
+        paragraph = re.sub(r"\s+", " ", paragraph)
+        if normalize:
+            paragraph = expand_acronyms(paragraph, acronyms)
+            paragraph = convert_numbers_to_words(paragraph)
+            paragraph = re.sub(r"\s+([,.;:!?])", r"\1", paragraph)
+            paragraph = re.sub(r"([.?!])(?=[^\W\d_])", r"\1 ", paragraph)
+        paragraph = re.sub(r"[^\w\s.,!?;:'\"’\-–—()]", " ", paragraph)
+        paragraph = re.sub(r"\s+", " ", paragraph).strip()
+        if paragraph:
+            paragraphs.append(paragraph)
 
-        if acronym_dict:
-            text = expand_acronyms(text, acronym_dict)
-
-        text = convert_numbers_to_words(text, lang=lang)
-        text = text.replace("\n", " \n ")
-        text = re.sub(r"\s+", " ", text)
-        text = re.sub(r"(?<=[\w\)])\. (?=[A-ZÇĞİÖŞÜ])", ".\n", text)
-        text = re.sub(r"(?<!\.)\n+(?!\.)", "\n", text)
-        text = re.sub(r"\s+([,.;:!?])", r"\1", text)
-        text = re.sub(r"([.?!])(?=[A-ZÇĞİÖŞÜ\w])", r"\1 ", text)
-        text = re.sub(r"\s+", " ", text)
-
-    text = re.sub(r'\s+', ' ', text)
-    text = re.sub(r'https?://\S+', '', text)
-    text = re.sub(r'[^\w\s.,!?;:\'"\-–—()]', ' ', text, flags=re.UNICODE)
-    return text.strip()
+    return "\n".join(paragraphs)
 
 
 def chunk_text(text: str, max_chars: int = 500) -> list[str]:
