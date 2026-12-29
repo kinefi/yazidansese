@@ -1,4 +1,5 @@
 import hashlib
+import html
 import os
 import shutil  # For copying files
 import tempfile
@@ -10,26 +11,72 @@ from pydub import AudioSegment
 from app.audio_effects import create_audio_segment_from_numpy
 from app.audio_synthesis import synthesize_chunks
 from app.cache_management import clear_oldest_cache_files
-from app.config import CACHE_AUDIO_DIR, MAX_CACHE_SIZE_MB, MAX_CHARS, MODEL_ID
+from app.config import CACHE_AUDIO_DIR, MAX_CACHE_SIZE_MB, MAX_CHARS, MAX_FILE_SIZE_MB, MODEL_ID
+from app.constants import SUPPORTED_DOCUMENT_EXTENSIONS
+from app.document_processing import DocumentProcessingError, extract_text_from_file
 from app.health_check import run_health_check
+from app.logger import logger
 from app.model_service import load_model
 from app.text_processing import chunk_text, clean_text
-from app.logger import logger
+
+
+def load_document_for_gradio(file_path: str | None) -> tuple[str, str, str]:
+    """Extracts text from an uploaded PDF/DOCX file and populates the Gradio inputs."""
+    if not file_path:
+        return "", update_char_count(""), ""
+
+    try:
+        extracted = extract_text_from_file(file_path, max_chars=MAX_CHARS, max_file_size_mb=MAX_FILE_SIZE_MB)
+    except DocumentProcessingError as exc:
+        raise gr.Error(str(exc)) from exc
+
+    safe_filename = html.escape(extracted.filename)
+    if extracted.truncated:
+        status_message = (
+            f"<p style='color: #b45309;'>⚠️ <strong>{safe_filename}</strong> yüklendi "
+            f"({extracted.original_char_count:,} karakterin ilk {extracted.char_count:,} karakteri alındı; "
+            f"maksimum {MAX_CHARS:,} karakter).</p>"
+        )
+    else:
+        status_message = (
+            f"<p style='color: green;'>📄 <strong>{safe_filename}</strong> yüklendi "
+            f"({extracted.char_count:,} karakter çıkarıldı).</p>"
+        )
+
+    return extracted.text, update_char_count(extracted.text), status_message
+
+
+def clear_document_for_gradio() -> tuple[str, str, str]:
+    """Resets the text box, character count, and file status when a document is cleared."""
+    return "", update_char_count(""), ""
 
 
 def synthesize_for_gradio(
     text: str,
     normalize: bool,
-    progress=None
+    file_path: str | None = None,
+    progress=None,
 ) -> tuple[tuple[int, np.ndarray], str, str]:
     """
-    Synthesizes text into audio using the loaded VITS model.
+    Synthesizes text (or an uploaded PDF/DOCX document) into audio using the loaded VITS model.
     Returns a tuple of (sample_rate, audio_numpy_array) for Gradio's Audio component.
     Returns None for the file path if synthesis fails.
     """
     if progress is None:
         progress = gr.Progress()
     progress(0, desc="Initializing synthesis...")
+
+    if not text or not text.strip():
+        if file_path:
+            try:
+                extracted = extract_text_from_file(
+                    file_path, max_chars=MAX_CHARS, max_file_size_mb=MAX_FILE_SIZE_MB
+                )
+                text = extracted.text
+            except DocumentProcessingError as exc:
+                raise gr.Error(str(exc)) from exc
+        else:
+            raise gr.Error("Lütfen metin girin veya bir PDF/DOCX dosyası yükleyin.")
 
     model_id = MODEL_ID
 
@@ -101,6 +148,8 @@ def synthesize_for_gradio(
         gr.update(value=cache_path, interactive=True),
         "<p style='color: blue;'>✨ Yeni sentezlendi ve önbelleğe alındı.</p>",
     )
+
+
 def update_char_count(text: str) -> str:
     """Updates the character count display."""
     current_chars = len(text)
@@ -112,33 +161,41 @@ def update_char_count(text: str) -> str:
     )
 
 
-def render_interface(initial_loaded_model_id: str = None):
+def render_interface(initial_loaded_model_id: str | None = None):
     """Renders the Gradio interface."""
     # Define the Gradio Interface
     with gr.Blocks(title="Yazıdan Sese TTS — Türkçe Metin Okuma") as demo:
         gr.Markdown("# 🔊 Yazıdan Sese TTS — Türkçe Metin Okuma")
         gr.Markdown(
             "Bu uygulama şu anda güvenilir çalışması kanıtlanmış `facebook/mms-tts-tur` modelini kullanır. "
-            "Diğer topluluk modelleri mevcut arayüzde sunulmamaktadır; en iyi sonuç için varsayılan modeli tercih edin."
+            "Türkçe metin yazabilir veya **PDF / DOCX** dosyası yükleyerek doğrudan seslendirebilirsiniz."
         )
 
-        with gr.Tab("Metin Sentezi"):
+        with gr.Tab("Metin / Dosya Sentezi"):
             with gr.Row(equal_height=False):
                 with gr.Column(scale=1):
                     normalize_checkbox = gr.Checkbox(
                         label="Metin Normalizasyonu",
                         value=True,
-                        info="Sayıları yazıya çevirir ve kısaltmaları açar."
+                        info="Sayıları yazıya çevirir ve kısaltmaları açar.",
                     )
+
+                    file_input = gr.File(
+                        label=f"PDF veya DOCX Dosyası Yükle (Maks. {MAX_FILE_SIZE_MB} MB)",
+                        file_types=list(SUPPORTED_DOCUMENT_EXTENSIONS),
+                        file_count="single",
+                        type="filepath",
+                    )
+                    file_status = gr.Markdown("")
 
                     text_input = gr.Textbox(
                         label="Metin (Türkçe)",
                         lines=10,
                         placeholder=(
                             "Merhaba dünya! Bu bir test cümlesidir. "
-                            "Lütfen buraya sentezlemek istediğiniz Türkçe metni girin."
+                            "Buraya Türkçe metin girebilir veya yukarıdan PDF / DOCX dosyası yükleyebilirsiniz."
                         ),
-                        info=f"Maksimum {MAX_CHARS} karakter."
+                        info=f"Maksimum {MAX_CHARS} karakter.",
                     )
                     char_count_display = gr.Markdown(update_char_count(""))
 
@@ -152,12 +209,28 @@ def render_interface(initial_loaded_model_id: str = None):
                 with gr.Column(scale=1):
                     audio_output = gr.Audio(label="Sesi Dinle", type="numpy")
 
+            file_input.upload(
+                load_document_for_gradio,
+                inputs=[file_input],
+                outputs=[text_input, char_count_display, file_status],
+            )
+            file_input.clear(
+                clear_document_for_gradio,
+                outputs=[text_input, char_count_display, file_status],
+            )
+            text_input.change(
+                update_char_count,
+                inputs=[text_input],
+                outputs=[char_count_display],
+            )
             synthesize_button.click(
                 synthesize_for_gradio,
-                inputs=[text_input, normalize_checkbox],
-                outputs=[audio_output, download_button, cache_status_indicator]
+                inputs=[text_input, normalize_checkbox, file_input],
+                outputs=[audio_output, download_button, cache_status_indicator],
             )
             clear_button.add([
+                file_input,
+                file_status,
                 text_input,
                 char_count_display,
                 audio_output,
@@ -167,10 +240,8 @@ def render_interface(initial_loaded_model_id: str = None):
             ])
 
         with gr.Tab("Sistem Durumu"):
-            gr.Markdown(
-                "Uygulamanın ve sistem kaynaklarının durumunu kontrol edin.")
+            gr.Markdown("Uygulamanın ve sistem kaynaklarının durumunu kontrol edin.")
             health_check_button = gr.Button("Durum Kontrolü Yap")
             health_check_output = gr.Markdown()
-            health_check_button.click(
-                run_health_check, outputs=health_check_output)
+            health_check_button.click(run_health_check, outputs=health_check_output)
         return demo

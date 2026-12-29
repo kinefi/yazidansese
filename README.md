@@ -22,6 +22,7 @@ Uygulama, şu anda tek bir sabit model kullanır; arayüzde model seçimi bulunm
 ## Özellikler
 
 - **Türkçe Desteği:** `facebook/mms-tts-tur` modeli ile optimize edilmiş doğal ses sentezi.
+- **PDF / DOCX Dosya Desteği:** `.pdf` ve `.docx` belgelerini yükleyip metni otomatik çıkararak doğrudan seslendirebilme.
 - **Hız Kontrolü:** Konuşma hızını 0.5x ile 2.0x arasında ayarlayabilme.
 - **Uzun Metin İşleme:** Metni anlamlı parçalara (chunk) bölerek prosodiyi korur ve bellek hatalarını önler.
 - **Deterministik Çıktı:** Seed (tohum) değeri ile aynı metinden her zaman aynı sesin üretilmesini sağlar.
@@ -104,6 +105,8 @@ uv run ruff format app main.py
 | `nltk` | Metin işleme ve cümle bölme |
 | `gradio` | Web arayüzü |
 | `pydub` | Ses işleme |
+| `pypdf` | PDF dosyalarından metin çıkarma |
+| `python-docx` | DOCX (Word) dosyalarından metin çıkarma |
 | `tenacity` | Retry mekanizması |
 | `langdetect` | Dil algılama |
 | `num2words` | Sayıdan kelimeye dönüştürme |
