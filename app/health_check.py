@@ -1,3 +1,5 @@
+import importlib.util
+
 import nltk
 import torch
 
@@ -15,14 +17,23 @@ def run_health_check():
         nltk.data.find("tokenizers/punkt_tab")
         status_messages.append(("✅ NLTK 'punkt' and 'punkt_tab' data found.", "green"))
     except LookupError:
-        status_messages.append(("❌ NLTK tokenizer data not found. "
-        "Run `setup_nltk()` or `nltk.download('punkt')` and `nltk.download('punkt_tab')`.", "red"))
+        status_messages.append(
+            (
+                "❌ NLTK tokenizer data not found. "
+                "Run `setup_nltk()` or `nltk.download('punkt')` and `nltk.download('punkt_tab')`.",
+                "red",
+            )
+        )
 
     # 2. Check GPU availability
     if DEVICE == "cuda":
         if torch.cuda.is_available():
-            status_messages.append((f"""✅ GPU available: 
-                                    {torch.cuda.get_device_name(0)} ({torch.cuda.device_count()} devices)""", "green"))
+            status_messages.append(
+                (
+                    f"✅ GPU available: {torch.cuda.get_device_name(0)} ({torch.cuda.device_count()} devices)",
+                    "green",
+                )
+            )
         else:
             status_messages.append(("❌ GPU not available, but CUDA device was requested. Running on CPU.", "red"))
     else:
@@ -32,10 +43,27 @@ def run_health_check():
     if HF_TOKEN:
         status_messages.append(("✅ HuggingFace Token (HF_TOKEN) found in environment.", "green"))
     else:
-        status_messages.append(("⚠️ HuggingFace Token (HF_TOKEN) not found in environment. "
-        "Some models might be inaccessible.", "yellow"))
+        status_messages.append(
+            (
+                "⚠️ HuggingFace Token (HF_TOKEN) not found in environment. Some models might be inaccessible.",
+                "yellow",
+            )
+        )
 
-    # 4. Attempt to load default model (if not already loaded)
+    # 4. Check PDF/DOCX document parsing libraries
+    missing_doc_libs = [
+        pkg_name
+        for module_name, pkg_name in (("pypdf", "pypdf"), ("docx", "python-docx"))
+        if importlib.util.find_spec(module_name) is None
+    ]
+    if not missing_doc_libs:
+        status_messages.append(("✅ PDF/DOCX document parsers ('pypdf', 'python-docx') available.", "green"))
+    else:
+        status_messages.append(
+            (f"❌ Missing document parser packages: {', '.join(missing_doc_libs)}.", "red")
+        )
+
+    # 5. Attempt to load default model (if not already loaded)
     try:
         load_model(MODEL_ID)
         status_messages.append((f"✅ Default model '{MODEL_ID}' loaded successfully.", "green"))
@@ -46,5 +74,5 @@ def run_health_check():
     formatted_messages = ""
     for msg, color in status_messages:
         formatted_messages += f"<p style='color: {color};'>{msg}</p>"
-    
+
     return formatted_messages

@@ -30,6 +30,7 @@ idna==3.20
 jinja2==3.1.6
 joblib==1.6.0
 langdetect==1.0.9
+lxml==6.2.1
 markdown-it-py==4.2.0
 markupsafe==3.0.4
 mdurl==0.1.2
@@ -48,7 +49,9 @@ pydantic==2.12.5
 pydantic-core==2.41.5
 pydub==0.25.1
 pygments==2.21.0
+pypdf==7.4.2
 python-dateutil==3.0.0
+python-docx==1.2.0
 python-multipart==0.0.32
 pytz==2026.5
 pyyaml==6.0.3
