@@ -15,12 +15,16 @@ pinned: false
 
 Türkçe metinleri yüksek kaliteli ses kayıtlarına dönüştüren web uygulaması.
 
-İki ücretsiz motordan biri seçilebilir; hepsi yerelde çalışır:
+Üç ücretsiz motordan biri seçilebilir. MMS ve Pocket TTS yerelde, Edge TTS çevrim içi çalışır:
 
 | Motor | Sesler | Model lisansı |
 | --- | --- | --- |
 | [MMS](https://huggingface.co/facebook/mms-tts-tur) (varsayılan) | 1 | CC-BY-NC 4.0, ticari kullanım yasak |
+| [Edge TTS](https://github.com/rany2/edge-tts) | Emel, Ahmet; hız ayarlı | Microsoft'un çevrim içi servisi, resmî API değil |
 | [Pocket TTS Turkish](https://huggingface.co/wite-tech/pocket-tts-turkish) | 3 kadın, 3 erkek | CC-BY 4.0, kaynak belirtilmeli |
+
+Edge TTS seçildiğinde metin Microsoft'a gönderilir; gizli belgeler için yerel motorları kullanın. Servis haber
+vermeden değişebilir veya kapanabilir.
 
 ## Özellikler
 
@@ -121,6 +125,7 @@ uv run ruff format app main.py
 | --- | --- |
 | `transformers` | MMS modeli |
 | `pocket-tts-turkish` | Pocket TTS motoru |
+| `edge-tts` | Edge TTS motoru |
 | `torch` | Derin öğrenme arka ucu |
 | `nltk` | Metin işleme ve cümle bölme |
 | `gradio` | Web arayüzü |

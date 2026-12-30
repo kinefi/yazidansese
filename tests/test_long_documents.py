@@ -1,14 +1,16 @@
 import os
 import re
+import subprocess
 import zipfile
 
 import docx
 import numpy as np
 import pytest
+from pydub import AudioSegment
 
 from app import jobs
 from app.document_processing import extract_sections_from_file
-from app.engines import ENGINES, turkish_lower
+from app.engines import DEFAULT_ENGINE, ENGINES, EdgeEngine, turkish_lower
 from app.sections import Section, finalize_sections, sections_from_plain_text, split_text
 from app.text_processing import clean_text, convert_numbers_to_words
 
@@ -155,3 +157,18 @@ def test_turkish_lowercase():
 
 def test_every_engine_lists_voices():
     assert all(engine.voices and engine.label for engine in ENGINES.values())
+
+
+def test_default_engine_is_meta():
+    assert DEFAULT_ENGINE == "mms"
+
+
+def test_edge_engine_decodes_audio_and_shortens_pauses(monkeypatch):
+    command = [
+        AudioSegment.converter, "-loglevel", "error", "-f", "lavfi", "-i",
+        "aevalsrc='if(between(t,1,2.5),0,0.5*sin(2*PI*300*t))':d=3.5:s=24000", "-f", "mp3", "pipe:1",
+    ]  # fmt: skip
+    mp3 = subprocess.run(command, capture_output=True, check=True).stdout
+    monkeypatch.setattr(EdgeEngine, "_download", lambda self, text, voice: mp3)
+    audio = EdgeEngine().speak("Merhaba.", "tr-TR-EmelNeural")
+    assert 2.3 < len(audio) / EdgeEngine.sample_rate < 3.0  # 3.5 s with a 1.5 s pause in the input

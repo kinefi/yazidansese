@@ -69,7 +69,7 @@ def run_job(
             yield Progress(position, total, section.title, 1, 1, list(files), reused, skipped)
             continue
 
-        chunks = chunk_text(clean_text(section.text, normalize=normalize), max_chars=500)
+        chunks = chunk_text(clean_text(section.text, normalize=normalize), max_chars=getattr(engine, "max_chars", 500))
         if not any(character.isalpha() for chunk in chunks for character in chunk):
             skipped += 1
             yield Progress(position, total, section.title, 1, 1, list(files), reused, skipped)

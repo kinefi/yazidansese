@@ -63,6 +63,11 @@ def run_health_check():
             (f"❌ Missing document parser packages: {', '.join(missing_doc_libs)}.", "red")
         )
 
+    if importlib.util.find_spec("edge_tts"):
+        status_messages.append(("✅ Edge TTS kütüphanesi yüklü.", "green"))
+    else:
+        status_messages.append(("❌ Edge TTS kütüphanesi eksik.", "red"))
+
     if importlib.util.find_spec("pocket_tts_turkish"):
         status_messages.append(("✅ Pocket TTS kütüphanesi yüklü.", "green"))
     else:

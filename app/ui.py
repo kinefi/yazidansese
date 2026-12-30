@@ -5,7 +5,7 @@ import gradio as gr
 from app.config import CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, MAX_FILE_SIZE_MB
 from app.constants import SUPPORTED_DOCUMENT_EXTENSIONS
 from app.document_processing import DocumentProcessingError, extract_sections_from_file
-from app.engines import DEFAULT_ENGINE, ENGINES, load_engine
+from app.engines import DEFAULT_ENGINE, ENGINES, EdgeEngine, load_engine
 from app.health_check import run_health_check
 from app.jobs import build_zip, job_directory, prune_jobs, run_job
 from app.logger import logger
@@ -50,11 +50,18 @@ def load_document_for_gradio(file_path: str | None):
 
 def voices_for_gradio(engine_name: str):
     voices = list(ENGINES[engine_name].voices.items())
-    return gr.update(choices=voices, value=voices[0][1])
+    return gr.update(choices=voices, value=voices[0][1]), gr.update(visible=engine_name == "edge")
 
 
 def synthesize_for_gradio(
-    sections: list[Section], selected: list[int], text: str, normalize: bool, has_file, engine_name: str, voice: str
+    sections: list[Section],
+    selected: list[int],
+    text: str,
+    normalize: bool,
+    has_file,
+    engine_name: str,
+    voice: str,
+    speed: float,
 ):
     """
     Yields (latest_mp3, finished_files, zip_file, status) while working.
@@ -73,11 +80,15 @@ def synthesize_for_gradio(
     yield None, None, None, "⏳ Model hazırlanıyor..."
     try:
         engine = load_engine(engine_name)
+        variant = f"{engine_name}:{voice}"
+        if engine_name == "edge":
+            engine = EdgeEngine(int(speed))  # Per request, so one user's speed does not affect another's.
+            variant += f":{engine.speed}"
     except Exception as e:
         logger.exception("Engine %s could not be loaded.", engine_name)
         raise gr.Error(f"Model yüklenemedi: {e}") from e
 
-    directory = job_directory(CACHE_JOBS_DIR, sections, f"{engine_name}:{voice}", normalize)
+    directory = job_directory(CACHE_JOBS_DIR, sections, variant, normalize)
     prune_jobs(CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, keep=directory)
 
     files: list[str] = []
@@ -133,8 +144,17 @@ def render_interface(initial_loaded_model_id: str | None = None):
                             label="Seslendirme motoru",
                             choices=[(engine.label, name) for name, engine in ENGINES.items()],
                             value=DEFAULT_ENGINE,
+                            info="Edge TTS seçilirse metin Microsoft'a gönderilir.",
                         )
                         voice_dropdown = gr.Dropdown(label="Ses", choices=default_voices, value=default_voices[0][1])
+                    speed_slider = gr.Slider(
+                        label="Konuşma hızı (%)",
+                        minimum=-20,
+                        maximum=30,
+                        step=1,
+                        value=EdgeEngine.default_speed,
+                        visible=DEFAULT_ENGINE == "edge",
+                    )
                     normalize_checkbox = gr.Checkbox(
                         label="Metin Normalizasyonu",
                         value=True,
@@ -176,7 +196,7 @@ def render_interface(initial_loaded_model_id: str | None = None):
                 lambda: ([], _section_list([]), "", gr.update(visible=True)),
                 outputs=[sections_state, section_list, file_status, text_input],
             )
-            engine_dropdown.change(voices_for_gradio, inputs=[engine_dropdown], outputs=[voice_dropdown])
+            engine_dropdown.change(voices_for_gradio, inputs=[engine_dropdown], outputs=[voice_dropdown, speed_slider])
             synthesis = synthesize_button.click(
                 synthesize_for_gradio,
                 inputs=[
@@ -187,6 +207,7 @@ def render_interface(initial_loaded_model_id: str | None = None):
                     file_input,
                     engine_dropdown,
                     voice_dropdown,
+                    speed_slider,
                 ],
                 outputs=[audio_output, files_output, zip_output, status],
             )
