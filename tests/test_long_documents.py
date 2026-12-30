@@ -1,14 +1,14 @@
 import os
 import re
 import zipfile
-from types import SimpleNamespace
 
 import docx
+import numpy as np
 import pytest
-import torch
 
 from app import jobs
 from app.document_processing import extract_sections_from_file
+from app.engines import ENGINES, turkish_lower
 from app.sections import Section, finalize_sections, sections_from_plain_text, split_text
 from app.text_processing import clean_text, convert_numbers_to_words
 
@@ -105,24 +105,16 @@ def _no_nltk_download(monkeypatch):
     monkeypatch.setattr("nltk.sent_tokenize", lambda text, language: re.split(r"(?<=[.!?]) ", text))
 
 
-class _Inputs(dict):
-    def to(self, _device):
-        return self
+class _FakeEngine:
+    sample_rate = 16000
 
+    def __init__(self, fail_on: str | None = None):
+        self.fail_on = fail_on
 
-def _fake_model(fail_on: str | None = None):
-    def tokenizer(chunk, return_tensors):
-        if fail_on and fail_on in chunk:
+    def speak(self, chunk, voice):
+        if self.fail_on and self.fail_on in chunk:
             raise RuntimeError("boom")
-        return _Inputs(input_ids=torch.ones((1, 3)))
-
-    class Model:
-        config = SimpleNamespace(sampling_rate=16000)
-
-        def __call__(self, **_inputs):
-            return SimpleNamespace(waveform=torch.zeros((1, 1600)))
-
-    return Model(), tokenizer
+        return np.zeros(1600, dtype=np.float32)
 
 
 def test_job_resumes_after_failure(tmp_path):
@@ -130,10 +122,10 @@ def test_job_resumes_after_failure(tmp_path):
     directory = str(tmp_path / "job")
 
     with pytest.raises(RuntimeError):
-        list(jobs.run_job(sections, [0, 1], directory, *_fake_model(fail_on="Armut"), normalize=False))
+        list(jobs.run_job(sections, [0, 1], directory, _FakeEngine(fail_on="Armut"), "v", normalize=False))
     assert [f for f in os.listdir(directory)] == ["001-Bir.mp3"]  # no partial files
 
-    last = list(jobs.run_job(sections, [0, 1], directory, *_fake_model(), normalize=False))[-1]
+    last = list(jobs.run_job(sections, [0, 1], directory, _FakeEngine(), "v", normalize=False))[-1]
     assert [os.path.basename(f) for f in last.files] == ["001-Bir.mp3", "002-Iki.mp3"]
     assert last.reused == 1
 
@@ -143,7 +135,7 @@ def test_job_resumes_after_failure(tmp_path):
 
 def test_stopping_a_job_leaves_no_partial_file(tmp_path):
     directory = str(tmp_path / "job")
-    run = jobs.run_job([Section("A", "Bir cümle. " * 200)], [0], directory, *_fake_model(), normalize=False)
+    run = jobs.run_job([Section("A", "Bir cümle. " * 200)], [0], directory, _FakeEngine(), "v", normalize=False)
     next(run)
     run.close()
     assert os.listdir(directory) == []
@@ -155,3 +147,11 @@ def test_prune_keeps_active_job(tmp_path):
         (tmp_path / name / "a.mp3").write_bytes(b"0" * 2048)
     jobs.prune_jobs(str(tmp_path), 0.001, keep=str(tmp_path / "current"), min_idle_seconds=0)
     assert os.listdir(tmp_path) == ["current"]
+
+
+def test_turkish_lowercase():
+    assert turkish_lower("IŞIK İstanbul") == "ışık istanbul"
+
+
+def test_every_engine_lists_voices():
+    assert all(engine.voices and engine.label for engine in ENGINES.values())

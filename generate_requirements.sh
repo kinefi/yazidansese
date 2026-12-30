@@ -23,7 +23,7 @@ fi
 echo "🔍 Extracting metadata..."
 # Extract versions dynamically from lock and config files for accuracy
 GRADIO_VERSION=$(grep -A 1 'name = "gradio"' uv.lock | grep "version =" | head -n 1 | cut -d '"' -f 2)
-PYTHON_VERSION=$(grep "requires-python =" pyproject.toml | cut -d '"' -f 2 | tr -d '>= ')
+PYTHON_VERSION=$(grep "requires-python =" pyproject.toml | cut -d '"' -f 2 | cut -d ',' -f 1 | tr -d '>= ')
 
 echo "📍 Gradio version: $GRADIO_VERSION"
 echo "📍 Python version: $PYTHON_VERSION"

@@ -63,6 +63,11 @@ def run_health_check():
             (f"❌ Missing document parser packages: {', '.join(missing_doc_libs)}.", "red")
         )
 
+    if importlib.util.find_spec("pocket_tts_turkish"):
+        status_messages.append(("✅ Pocket TTS kütüphanesi yüklü.", "green"))
+    else:
+        status_messages.append(("❌ Pocket TTS kütüphanesi eksik.", "red"))
+
     # 5. Attempt to load default model (if not already loaded)
     try:
         load_model(MODEL_ID)

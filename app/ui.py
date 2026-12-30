@@ -2,13 +2,13 @@ import os
 
 import gradio as gr
 
-from app.config import CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, MAX_FILE_SIZE_MB, MODEL_ID
+from app.config import CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, MAX_FILE_SIZE_MB
 from app.constants import SUPPORTED_DOCUMENT_EXTENSIONS
 from app.document_processing import DocumentProcessingError, extract_sections_from_file
+from app.engines import DEFAULT_ENGINE, ENGINES, load_engine
 from app.health_check import run_health_check
 from app.jobs import build_zip, job_directory, prune_jobs, run_job
 from app.logger import logger
-from app.model_service import load_model
 from app.sections import Section, finalize_sections, sections_from_plain_text
 
 # Rough speaking rate used only for the on-screen estimate.
@@ -48,7 +48,14 @@ def load_document_for_gradio(file_path: str | None):
     return sections, _section_list(sections), _summary(sections)
 
 
-def synthesize_for_gradio(sections: list[Section], selected: list[int], text: str, normalize: bool, has_file):
+def voices_for_gradio(engine_name: str):
+    voices = list(ENGINES[engine_name].voices.items())
+    return gr.update(choices=voices, value=voices[0][1])
+
+
+def synthesize_for_gradio(
+    sections: list[Section], selected: list[int], text: str, normalize: bool, has_file, engine_name: str, voice: str
+):
     """
     Yields (latest_mp3, finished_files, zip_file, status) while working.
     Every finished section is downloadable right away.
@@ -65,18 +72,19 @@ def synthesize_for_gradio(sections: list[Section], selected: list[int], text: st
 
     yield None, None, None, "⏳ Model hazırlanıyor..."
     try:
-        model, tokenizer = load_model(MODEL_ID)
+        engine = load_engine(engine_name)
     except Exception as e:
+        logger.exception("Engine %s could not be loaded.", engine_name)
         raise gr.Error(f"Model yüklenemedi: {e}") from e
 
-    directory = job_directory(CACHE_JOBS_DIR, sections, MODEL_ID, normalize)
+    directory = job_directory(CACHE_JOBS_DIR, sections, f"{engine_name}:{voice}", normalize)
     prune_jobs(CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, keep=directory)
 
     files: list[str] = []
     shown = 0
     progress = None
     try:
-        for progress in run_job(sections, selected, directory, model, tokenizer, normalize):
+        for progress in run_job(sections, selected, directory, engine, voice, normalize):
             status = (
                 f"⏳ Bölüm {progress.section_index + 1}/{progress.section_count}: **{progress.title}** "
                 f"(parça {progress.chunk}/{progress.chunk_count})"
@@ -111,7 +119,6 @@ def render_interface(initial_loaded_model_id: str | None = None):
     with gr.Blocks(title="Yazıdan Sese TTS — Türkçe Metin Okuma") as demo:
         gr.Markdown("# 🔊 Yazıdan Sese TTS — Türkçe Metin Okuma")
         gr.Markdown(
-            "Bu uygulama `facebook/mms-tts-tur` modelini kullanır. "
             f"Türkçe metin yazabilir veya **{extensions}** dosyası yükleyebilirsiniz. "
             "Büyük belgeler bölüm bölüm ayrı MP3 dosyalarına dönüştürülür."
         )
@@ -120,6 +127,14 @@ def render_interface(initial_loaded_model_id: str | None = None):
             sections_state = gr.State([])
             with gr.Row(equal_height=False):
                 with gr.Column(scale=1):
+                    default_voices = list(ENGINES[DEFAULT_ENGINE].voices.items())
+                    with gr.Row():
+                        engine_dropdown = gr.Dropdown(
+                            label="Seslendirme motoru",
+                            choices=[(engine.label, name) for name, engine in ENGINES.items()],
+                            value=DEFAULT_ENGINE,
+                        )
+                        voice_dropdown = gr.Dropdown(label="Ses", choices=default_voices, value=default_voices[0][1])
                     normalize_checkbox = gr.Checkbox(
                         label="Metin Normalizasyonu",
                         value=True,
@@ -161,9 +176,18 @@ def render_interface(initial_loaded_model_id: str | None = None):
                 lambda: ([], _section_list([]), "", gr.update(visible=True)),
                 outputs=[sections_state, section_list, file_status, text_input],
             )
+            engine_dropdown.change(voices_for_gradio, inputs=[engine_dropdown], outputs=[voice_dropdown])
             synthesis = synthesize_button.click(
                 synthesize_for_gradio,
-                inputs=[sections_state, section_list, text_input, normalize_checkbox, file_input],
+                inputs=[
+                    sections_state,
+                    section_list,
+                    text_input,
+                    normalize_checkbox,
+                    file_input,
+                    engine_dropdown,
+                    voice_dropdown,
+                ],
                 outputs=[audio_output, files_output, zip_output, status],
             )
             stop_button.click(

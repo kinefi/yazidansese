@@ -8,17 +8,14 @@ from collections.abc import Iterator
 import numpy as np
 import torch
 from pydub import AudioSegment
-from transformers import AutoTokenizer, VitsModel
 
 from app.logger import logger
-
-from .config import DEVICE
 
 
 def synthesize_to_mp3(
     chunks: list[str],
-    model: VitsModel,
-    tokenizer: AutoTokenizer,
+    engine,
+    voice: str,
     seed: int,
     output_path: str,
 ) -> Iterator[int]:
@@ -28,7 +25,7 @@ def synthesize_to_mp3(
     Audio is never held in memory as a whole. The file appears at output_path only
     when it is complete, so an interrupted run leaves no half-written MP3 behind.
     """
-    sample_rate = model.config.sampling_rate
+    sample_rate = engine.sample_rate
     pause = np.zeros(int(sample_rate * 0.2), dtype=np.int16).tobytes()
     handle, part_path = tempfile.mkstemp(suffix=".part", dir=os.path.dirname(output_path) or ".")
     os.close(handle)
@@ -43,12 +40,9 @@ def synthesize_to_mp3(
     try:
         written = 0
         for done, chunk in enumerate(chunks, start=1):
-            # The tokenizer drops unknown characters; punctuation-only chunks would crash the model.
-            inputs = tokenizer(chunk, return_tensors="pt")
-            if any(character.isalpha() for character in chunk) and inputs["input_ids"].shape[-1] > 0:
-                with torch.no_grad():
-                    output = model(**inputs.to(DEVICE))
-                audio = np.clip(output.waveform.squeeze().cpu().numpy(), -1.0, 1.0)
+            audio = engine.speak(chunk, voice) if any(c.isalpha() for c in chunk) else None
+            if audio is not None and len(audio):
+                audio = np.clip(audio, -1.0, 1.0)
                 encoder.stdin.write((audio * 32767).astype(np.int16).tobytes())
                 encoder.stdin.write(pause)
                 written += 1

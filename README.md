@@ -15,9 +15,12 @@ pinned: false
 
 Türkçe metinleri yüksek kaliteli ses kayıtlarına dönüştüren web uygulaması.
 
-Facebook'un MMS-TTS (VITS) modeli olan `facebook/mms-tts-tur` ile metinden konuşmaya (TTS) dönüşümü sağlar.
+İki ücretsiz motordan biri seçilebilir; hepsi yerelde çalışır:
 
-Uygulama, şu anda tek bir sabit model kullanır; arayüzde model seçimi bulunmaz. Bu yapı, Hugging Face Space üzerinde daha kararlı bir deneyim sunmak için tercih edilmiştir.
+| Motor | Sesler | Model lisansı |
+| --- | --- | --- |
+| [MMS](https://huggingface.co/facebook/mms-tts-tur) (varsayılan) | 1 | CC-BY-NC 4.0, ticari kullanım yasak |
+| [Pocket TTS Turkish](https://huggingface.co/wite-tech/pocket-tts-turkish) | 3 kadın, 3 erkek | CC-BY 4.0, kaynak belirtilmeli |
 
 ## Özellikler
 
@@ -116,7 +119,8 @@ uv run ruff format app main.py
 
 | Paket | Görev |
 | --- | --- |
-| `transformers` | Model yükleme ve çıkarım |
+| `transformers` | MMS modeli |
+| `pocket-tts-turkish` | Pocket TTS motoru |
 | `torch` | Derin öğrenme arka ucu |
 | `nltk` | Metin işleme ve cümle bölme |
 | `gradio` | Web arayüzü |
@@ -124,7 +128,6 @@ uv run ruff format app main.py
 | `pypdf` | PDF dosyalarından metin çıkarma |
 | `python-docx` | DOCX (Word) dosyalarından metin çıkarma |
 | `tenacity` | Retry mekanizması |
-| `langdetect` | Dil algılama |
 | `num2words` | Sayıdan kelimeye dönüştürme |
 
 ### Geliştirme Bağımlılıkları

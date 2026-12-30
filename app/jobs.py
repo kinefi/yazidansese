@@ -9,6 +9,7 @@ import time
 import unicodedata
 import zipfile
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass
 
 from app.audio_synthesis import synthesize_to_mp3
@@ -17,7 +18,7 @@ from app.sections import Section
 from app.text_processing import chunk_text, clean_text
 
 SEED = 42
-FORMAT_VERSION = "2"  # Bump when text cleaning or audio output changes, to invalidate old files.
+FORMAT_VERSION = "3"  # Bump when text cleaning or audio output changes, to invalidate old files.
 
 
 @dataclass(frozen=True)
@@ -48,8 +49,8 @@ def run_job(
     sections: list[Section],
     selected: list[int],
     directory: str,
-    model,
-    tokenizer,
+    engine,
+    voice: str,
     normalize: bool,
 ) -> Iterator[Progress]:
     """Synthesizes the selected sections one by one, skipping those already on disk."""
@@ -75,8 +76,10 @@ def run_job(
             continue
 
         logger.info("Section %d: chunks=%d", index + 1, len(chunks))
-        for done in synthesize_to_mp3(chunks, model, tokenizer, SEED, path):
-            yield Progress(position, total, section.title, done, len(chunks), list(files), reused, skipped)
+        # closing() removes the partial file as soon as the job itself is closed.
+        with closing(synthesize_to_mp3(chunks, engine, voice, SEED, path)) as synthesis:
+            for done in synthesis:
+                yield Progress(position, total, section.title, done, len(chunks), list(files), reused, skipped)
         files.append(path)
         yield Progress(position, total, section.title, len(chunks), len(chunks), list(files), reused, skipped)
 
