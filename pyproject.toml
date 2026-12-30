@@ -15,6 +15,7 @@ dependencies = [
     "tiktoken>=0.9.0", # Fallback tokenizer backend for some HuggingFace models
     "protobuf", # Required by sentencepiece for some models
     "pydantic>=2.0,<=2.12.5",
+    "pdfplumber==0.11.11",
     "pocket-tts-turkish==0.1.0",
     "pydub>=0.25.1",
     "pypdf>=5.0.0",

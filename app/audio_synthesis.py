@@ -18,9 +18,12 @@ def synthesize_to_mp3(
     voice: str,
     seed: int,
     output_path: str,
+    max_seconds: float | None = None,
 ) -> Iterator[int]:
     """
     Writes the chunks to output_path as MP3, yielding the number of chunks done.
+
+    With max_seconds, stops after the first chunk that reaches that length.
 
     Audio is never held in memory as a whole. The file appears at output_path only
     when it is complete, so an interrupted run leaves no half-written MP3 behind.
@@ -38,7 +41,7 @@ def synthesize_to_mp3(
     torch.manual_seed(seed)
 
     try:
-        written = 0
+        written = samples = 0
         for done, chunk in enumerate(chunks, start=1):
             audio = engine.speak(chunk, voice) if any(c.isalpha() for c in chunk) else None
             if audio is not None and len(audio):
@@ -46,7 +49,10 @@ def synthesize_to_mp3(
                 encoder.stdin.write((audio * 32767).astype(np.int16).tobytes())
                 encoder.stdin.write(pause)
                 written += 1
+                samples += len(audio) + len(pause) // 2
             yield done
+            if max_seconds and samples >= max_seconds * sample_rate:
+                break
 
         if not written:
             raise RuntimeError("Seslendirilecek metin bulunamadı.")

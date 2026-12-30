@@ -42,6 +42,7 @@ class MmsEngine:
 
 class PocketEngine:
     label = "Pocket TTS — altı ses (CC-BY 4.0)"
+    default_voice = "female_3"
     voices = {
         **{f"Kadın {n}": f"female_{n}" for n in (1, 2, 3)},
         **{f"Erkek {n}": f"male_{n}" for n in (1, 2, 3)},

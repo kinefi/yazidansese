@@ -7,8 +7,11 @@ import zipfile
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
+from statistics import median
 from urllib.parse import unquote
 from xml.etree import ElementTree
+
+import pdfplumber
 
 from app.constants import MAX_EPUB_UNPACKED_MB, MAX_FILE_SIZE_MB, SUPPORTED_DOCUMENT_EXTENSIONS
 from app.logger import logger
@@ -57,10 +60,8 @@ def _strip_headers_and_footers(pages: list[str]) -> list[str]:
             edges.update({signature(lines[0]), signature(lines[-1])})
     threshold = max(3, len(pages) * 0.4)
     repeated = {sig for sig, count in edges.items() if count >= threshold}
-    page_number = re.compile(r"^(?:[-–—]\s*)?(?:(?:Sayfa|Page)\s+)?\d{1,4}(?:\s*/\s*\d{1,4})?(?:\s*[-–—])?$", re.I)
-
     def is_noise(line: str) -> bool:
-        return signature(line) in repeated or bool(page_number.match(line))
+        return signature(line) in repeated or bool(_PAGE_NUMBER.match(line))
 
     cleaned = []
     for lines in split_pages:
@@ -70,6 +71,93 @@ def _strip_headers_and_footers(pages: list[str]) -> list[str]:
             lines = lines[:-1]
         cleaned.append("\n".join(lines))
     return cleaned
+
+
+_PAGE_NUMBER = re.compile(r"^(?:[-–—]\s*)?(?:(?:Sayfa|Page)\s+)?\d{1,4}(?:\s*/\s*\d{1,4})?(?:\s*[-–—])?$", re.I)
+_NOTE_MARKS = set("0123456789*†‡¹²³⁴⁵⁶⁷⁸⁹⁰")
+_LINE_OPTIONS = {"use_text_flow": True, "x_tolerance_ratio": 0.15, "strip": True}
+
+
+def _body_font_size(pdf) -> float:
+    """The most common character size, sampled from pages across the document."""
+    sizes: Counter = Counter()
+    for page in pdf.pages[:: max(1, len(pdf.pages) // 30)]:
+        sizes.update(round(char["size"], 1) for char in page.chars if not char["text"].isspace())
+        page.close()
+    return sizes.most_common(1)[0][0] if sizes else 0.0
+
+
+def _line_size(line: dict) -> float:
+    return median(char["size"] for char in line["chars"])
+
+
+def _layout_page_text(page, body_size: float) -> str:
+    """Page text without footnote markers, footnotes and small print in the margins."""
+    lines = page.extract_text_lines(**_LINE_OPTIONS)
+
+    # Raised, small digits or asterisks inside a line are footnote markers.
+    markers = set()
+    for line in lines:
+        size, bottom = _line_size(line), max(char["bottom"] for char in line["chars"])
+        markers.update(
+            (char["x0"], char["top"])
+            for char in line["chars"]
+            if char["text"] in _NOTE_MARKS and char["size"] < 0.8 * size and char["bottom"] < bottom - 0.15 * size
+        )
+    if markers:
+        filtered = page.filter(lambda obj: (obj.get("x0"), obj.get("top")) not in markers)
+        lines = filtered.extract_text_lines(**_LINE_OPTIONS)
+
+    kept = []
+    for index, line in enumerate(lines):
+        small = _line_size(line) < 0.92 * body_size
+        in_margin = line["top"] < 0.08 * page.height or line["bottom"] > 0.92 * page.height
+        marker_only = _line_size(line) < 0.8 * body_size and set(line["text"]) <= _NOTE_MARKS | set(" ,")
+        # Page numbers at the very start or end are left for _strip_headers_and_footers, which needs them.
+        stray_number = 0 < index < len(lines) - 1 and _PAGE_NUMBER.match(line["text"])
+        if marker_only or (in_margin and (small or stray_number)):
+            continue
+        kept.append(line)
+
+    # Footnotes: the run of smaller print at the foot of the page.
+    kept.sort(key=lambda line: line["top"])
+    footnotes = set()
+    for line in reversed(kept):
+        if _PAGE_NUMBER.match(line["text"]):
+            continue  # A page number below the footnotes must not end the search.
+        if line["top"] <= 0.4 * page.height or _line_size(line) >= 0.92 * body_size:
+            break
+        footnotes.add(id(line))
+    order = {id(line): index for index, line in enumerate(lines)}
+    body = sorted((line for line in kept if id(line) not in footnotes), key=lambda line: order[id(line)])
+    return "\n".join(line["text"] for line in body)
+
+
+def _layout_pages(file_path: str, reader) -> list[str]:
+    """Extracts every page, using font size and position; falls back to pypdf where that fails."""
+
+    def plain(index: int) -> str:
+        try:
+            return reader.pages[index].extract_text() or ""
+        except Exception as exc:
+            logger.warning("PDF sayfa %d okunurken hata oluştu: %s", index + 1, exc)
+            return ""  # Keep page indexes aligned with bookmarks.
+
+    try:
+        with pdfplumber.open(file_path, password="") as pdf:
+            body_size = _body_font_size(pdf)
+            pages = []
+            for index, page in enumerate(pdf.pages):
+                try:
+                    pages.append(_layout_page_text(page, body_size))
+                except Exception as exc:
+                    logger.warning("PDF sayfa %d düzeni çözümlenemedi: %s", index + 1, exc)
+                    pages.append(plain(index))
+                page.close()  # Frees the parsed page; keeps memory flat on long books.
+            return pages
+    except Exception as exc:
+        logger.warning("PDF düzeni çözümlenemedi, düz metin kullanılıyor: %s", exc)
+        return [plain(index) for index in range(len(reader.pages))]
 
 
 def _join_lines(text: str) -> str:
@@ -134,13 +222,7 @@ def _read_pdf(file_path: str):
         if not decrypted:
             raise DocumentProcessingError("Şifreli PDF dosyaları desteklenmemektedir.")
 
-    pages: list[str] = []
-    for page_index, page in enumerate(reader.pages):
-        try:
-            pages.append(page.extract_text() or "")
-        except Exception as exc:
-            logger.warning("PDF sayfa %d okunurken hata oluştu: %s", page_index + 1, exc)
-            pages.append("")  # Keep page indexes aligned with bookmarks.
+    pages = _layout_pages(file_path, reader)
     return reader, _strip_headers_and_footers(pages)
 
 
@@ -251,8 +333,18 @@ class _XhtmlText(HTMLParser):
         self.heading: list[str] = []
         self._skip_depth = 0
         self._in_heading = False
+        self._note_tag = ""
+        self._note_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        if self._note_tag:
+            self._note_depth += tag == self._note_tag
+            return
+        attributes = dict(attrs)
+        kind = f"{attributes.get('epub:type') or ''} {attributes.get('role') or ''}"
+        if re.search(r"footnote|endnote|rearnote|noteref", kind):
+            self._note_tag, self._note_depth = tag, 1
+            return
         if tag in self._SKIPPED:
             self._skip_depth += 1
         elif tag in self._BLOCKS:
@@ -260,6 +352,11 @@ class _XhtmlText(HTMLParser):
             self._in_heading = tag in ("h1", "h2") and not self.heading
 
     def handle_endtag(self, tag):
+        if self._note_tag:
+            self._note_depth -= tag == self._note_tag
+            if not self._note_depth:
+                self._note_tag = ""
+            return
         if tag in self._SKIPPED:
             self._skip_depth = max(0, self._skip_depth - 1)
         elif tag in self._BLOCKS:
@@ -267,7 +364,7 @@ class _XhtmlText(HTMLParser):
             self._in_heading = False
 
     def handle_data(self, data):
-        if self._skip_depth:
+        if self._skip_depth or self._note_tag:
             return
         data = re.sub(r"\s+", " ", data)
         self.parts.append(data)
@@ -312,7 +409,10 @@ def _text_sections(file_path: str) -> list[Section]:
     encodings = ("utf-16",) if data.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "cp1254")
     for encoding in encodings:
         try:
-            return sections_from_plain_text(_normalize_extracted_text(data.decode(encoding)))
+            text = data.decode(encoding).replace("\r\n", "\n")
+            text = re.sub(r"(?m)^\[\^[^\]\n]+\]:.*(?:\n[ \t]+\S.*)*", "", text)  # Markdown footnotes
+            text = re.sub(r"\[\^[^\]\n]+\]", "", text)
+            return sections_from_plain_text(_normalize_extracted_text(text))
         except UnicodeDecodeError:
             continue
     raise DocumentProcessingError("Metin dosyasının karakter kodlaması tanınamadı. UTF-8 olarak kaydedin.")

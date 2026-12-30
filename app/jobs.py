@@ -1,9 +1,11 @@
 """A job turns the sections of one document into MP3 files that survive restarts."""
 
 import hashlib
+import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import unicodedata
@@ -11,6 +13,8 @@ import zipfile
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
+
+from pydub import AudioSegment
 
 from app.audio_synthesis import synthesize_to_mp3
 from app.logger import logger
@@ -84,16 +88,100 @@ def run_job(
         yield Progress(position, total, section.title, len(chunks), len(chunks), list(files), reused, skipped)
 
 
+def run_timed_job(
+    sections: list[Section],
+    selected: list[int],
+    directory: str,
+    engine,
+    voice: str,
+    normalize: bool,
+    minutes: float,
+) -> Iterator[Progress]:
+    """
+    Reads the selected sections as one text and starts a new MP3 about every `minutes` minutes.
+
+    Files end at sentence boundaries, so each runs slightly over. A manifest records where each
+    finished file stops, which is where an interrupted job continues. In the yielded Progress,
+    section_count is 0, section_index is the file number and chunk counts cover the whole text.
+    """
+    os.makedirs(directory, exist_ok=True)
+    chunks: list[tuple[str, str]] = []
+    for index in selected:
+        section = sections[index]
+        for chunk in chunk_text(clean_text(section.text, normalize=normalize), max_chars=500):
+            if any(character.isalpha() for character in chunk):
+                chunks.append((section.title, chunk))
+
+    manifest_path = os.path.join(directory, "manifest.json")
+    done_parts: list[list] = []
+    if os.path.exists(manifest_path):
+        with open(manifest_path, encoding="utf-8") as handle:
+            for name, end in json.load(handle):
+                if not os.path.exists(os.path.join(directory, name)):
+                    break
+                done_parts.append([name, end])
+
+    files = [os.path.join(directory, name) for name, _ in done_parts]
+    reused = len(files)
+    start = done_parts[-1][1] if done_parts else 0
+    if files:
+        yield Progress(reused - 1, 0, "", start, len(chunks), list(files), reused, 0)
+
+    while start < len(chunks):
+        os.utime(directory)
+        title = chunks[start][0]
+        name = f"{len(files) + 1:03d}-{_slug(title)}.mp3"
+        path = os.path.join(directory, name)
+        rest = [chunk for _, chunk in chunks[start:]]
+        done = 0
+        with closing(synthesize_to_mp3(rest, engine, voice, SEED, path, max_seconds=minutes * 60)) as synthesis:
+            for done in synthesis:
+                yield Progress(len(files), 0, title, start + done, len(chunks), list(files), reused, 0)
+        start += done
+        files.append(path)
+        done_parts.append([name, start])
+        with open(manifest_path + ".part", "w", encoding="utf-8") as handle:
+            json.dump(done_parts, handle)
+        os.replace(manifest_path + ".part", manifest_path)
+        yield Progress(len(files) - 1, 0, title, start, len(chunks), list(files), reused, 0)
+
+
 def build_zip(files: list[str], directory: str) -> str:
     """Packs the finished MP3 files; MP3 is already compressed, so they are only stored."""
     names = "|".join(os.path.basename(f) for f in files)
-    path = os.path.join(directory, f"tum-bolumler-{hashlib.sha256(names.encode()).hexdigest()[:8]}.zip")
+    path = os.path.join(directory, f"tum-mp3-{hashlib.sha256(names.encode()).hexdigest()[:8]}.zip")
     if not os.path.exists(path):
         handle, part_path = tempfile.mkstemp(suffix=".part", dir=directory)
         os.close(handle)
         with zipfile.ZipFile(part_path, "w", zipfile.ZIP_STORED) as archive:
             for file in files:
                 archive.write(file, os.path.basename(file))
+        os.replace(part_path, path)
+    return path
+
+
+def merge_mp3(files: list[str], jobs_dir: str) -> str:
+    """Joins MP3 files in order into one, without re-encoding or loading them into memory."""
+    key = "|".join(f"{os.path.abspath(f)}:{os.path.getsize(f)}" for f in files)
+    directory = os.path.join(jobs_dir, "birlesik-" + hashlib.sha256(key.encode()).hexdigest()[:24])
+    os.makedirs(directory, exist_ok=True)
+    os.utime(directory)
+    path = os.path.join(directory, "birlesik.mp3")
+    if os.path.exists(path):
+        return path
+
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        list_path = os.path.join(work, "liste.txt")
+        with open(list_path, "w", encoding="utf-8") as handle:
+            for file in files:
+                escaped = os.path.abspath(file).replace("'", "'\\''")
+                handle.write(f"file '{escaped}'\n")
+        part_path = os.path.join(work, "birlesik.mp3")
+        command = [
+            AudioSegment.converter, "-y", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", list_path, "-c", "copy", part_path,
+        ]  # fmt: skip
+        subprocess.run(command, check=True)
         os.replace(part_path, path)
     return path
 

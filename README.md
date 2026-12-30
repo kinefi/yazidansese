@@ -46,6 +46,11 @@ vermeden değişebilir veya kapanabilir.
 | EPUB | Kitabın kendi bölüm dosyaları |
 | TXT, MD | `#` / `##` başlıkları, "BÖLÜM 1", "Birinci Bölüm", "Önsöz" gibi satırlar |
 
+"Süreye göre" seçilirse bölüm sınırları yerine seçtiğiniz uzunluk (1-60 dakika) kullanılır; her MP3 bir cümle
+sonunda biter. PDF'lerde sayfa numaraları, üst/alt bilgiler ve ana metinden küçük puntolu dipnotlar ayıklanır.
+
+Biten MP3'ler tek tek, ZIP olarak veya tek bir MP3'te birleştirilmiş halde indirilebilir.
+
 Başlık bulunamazsa veya bir bölüm 20.000 karakterden uzunsa metin paragraf ve cümle sınırlarından bölünür.
 Taranmış (resim) PDF'ler desteklenmez.
 

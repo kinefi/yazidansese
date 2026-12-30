@@ -7,7 +7,7 @@ from app.constants import SUPPORTED_DOCUMENT_EXTENSIONS
 from app.document_processing import DocumentProcessingError, extract_sections_from_file
 from app.engines import DEFAULT_ENGINE, ENGINES, EdgeEngine, load_engine
 from app.health_check import run_health_check
-from app.jobs import build_zip, job_directory, prune_jobs, run_job
+from app.jobs import build_zip, job_directory, merge_mp3, prune_jobs, run_job, run_timed_job
 from app.logger import logger
 from app.sections import Section, finalize_sections, sections_from_plain_text
 
@@ -48,9 +48,29 @@ def load_document_for_gradio(file_path: str | None):
     return sections, _section_list(sections), _summary(sections)
 
 
+def select_all_for_gradio(sections: list[Section]):
+    return gr.update(value=list(range(len(sections))))
+
+
+def merge_for_gradio(files: list[str] | None):
+    """Joins the finished MP3 files into a single download."""
+    if not files:
+        raise gr.Error("Birleştirilecek MP3 yok. Önce 'Sentezle' ile üretin.")
+    try:
+        return merge_mp3([str(f) for f in files], CACHE_JOBS_DIR)
+    except Exception as exc:
+        logger.exception("Merging failed.")
+        raise gr.Error(f"Birleştirme başarısız: {exc}") from exc
+
+
 def voices_for_gradio(engine_name: str):
     voices = list(ENGINES[engine_name].voices.items())
-    return gr.update(choices=voices, value=voices[0][1]), gr.update(visible=engine_name == "edge")
+    default = getattr(ENGINES[engine_name], "default_voice", voices[0][1])
+    return gr.update(choices=voices, value=default), gr.update(visible=engine_name == "edge")
+
+
+def split_mode_for_gradio(mode: str):
+    return gr.update(visible=mode == "duration")
 
 
 def synthesize_for_gradio(
@@ -62,6 +82,8 @@ def synthesize_for_gradio(
     engine_name: str,
     voice: str,
     speed: float,
+    split_mode: str,
+    minutes: float,
 ):
     """
     Yields (latest_mp3, finished_files, zip_file, status) while working.
@@ -88,6 +110,9 @@ def synthesize_for_gradio(
         logger.exception("Engine %s could not be loaded.", engine_name)
         raise gr.Error(f"Model yüklenemedi: {e}") from e
 
+    timed = split_mode == "duration"
+    if timed:
+        variant += f":{int(minutes)}dk:{selected}"
     directory = job_directory(CACHE_JOBS_DIR, sections, variant, normalize)
     prune_jobs(CACHE_JOBS_DIR, MAX_CACHE_SIZE_MB, keep=directory)
 
@@ -95,11 +120,19 @@ def synthesize_for_gradio(
     shown = 0
     progress = None
     try:
-        for progress in run_job(sections, selected, directory, engine, voice, normalize):
-            status = (
-                f"⏳ Bölüm {progress.section_index + 1}/{progress.section_count}: **{progress.title}** "
-                f"(parça {progress.chunk}/{progress.chunk_count})"
-            )
+        if timed:
+            job = run_timed_job(sections, selected, directory, engine, voice, normalize, int(minutes))
+        else:
+            job = run_job(sections, selected, directory, engine, voice, normalize)
+        for progress in job:
+            if timed:
+                percent = 100 * progress.chunk // max(1, progress.chunk_count)
+                status = f"⏳ MP3 {progress.section_index + 1} hazırlanıyor, metnin %{percent} kadarı okundu."
+            else:
+                status = (
+                    f"⏳ Bölüm {progress.section_index + 1}/{progress.section_count}: **{progress.title}** "
+                    f"(parça {progress.chunk}/{progress.chunk_count})"
+                )
             if len(progress.files) > shown:
                 shown = len(progress.files)
                 files = progress.files
@@ -160,6 +193,19 @@ def render_interface(initial_loaded_model_id: str | None = None):
                         value=True,
                         info="Sayıları yazıya çevirir ve kısaltmaları açar.",
                     )
+                    split_radio = gr.Radio(
+                        label="MP3'ler nasıl ayrılsın?",
+                        choices=[("Bölümlere göre", "section"), ("Süreye göre", "duration")],
+                        value="section",
+                    )
+                    minutes_slider = gr.Slider(
+                        label="Her MP3 yaklaşık kaç dakika olsun?",
+                        minimum=1,
+                        maximum=60,
+                        step=1,
+                        value=10,
+                        visible=False,
+                    )
                     file_input = gr.File(
                         label=f"Dosya Yükle: {extensions} (Maks. {MAX_FILE_SIZE_MB} MB)",
                         file_types=list(SUPPORTED_DOCUMENT_EXTENSIONS),
@@ -168,6 +214,9 @@ def render_interface(initial_loaded_model_id: str | None = None):
                     )
                     file_status = gr.Markdown("")
                     section_list = gr.CheckboxGroup(label="Bölümler", choices=[], visible=False)
+                    with gr.Row(visible=False) as selection_row:
+                        select_all_button = gr.Button("Hepsini seç", size="sm")
+                        select_none_button = gr.Button("Hepsini kaldır", size="sm")
                     text_input = gr.Textbox(
                         label="Metin (Türkçe)",
                         lines=10,
@@ -181,9 +230,11 @@ def render_interface(initial_loaded_model_id: str | None = None):
 
                 with gr.Column(scale=1):
                     status = gr.Markdown("")
-                    audio_output = gr.Audio(label="Son biten bölüm", type="filepath")
-                    files_output = gr.File(label="Biten bölümler", file_count="multiple", interactive=False)
+                    audio_output = gr.Audio(label="Son biten MP3", type="filepath")
+                    files_output = gr.File(label="Biten MP3'ler", file_count="multiple", interactive=False)
                     zip_output = gr.File(label="Tümünü indir (ZIP)", interactive=False)
+                    merge_button = gr.Button("Biten MP3'leri tek dosyada birleştir")
+                    merged_output = gr.File(label="Birleştirilmiş MP3", interactive=False)
 
             # An uploaded file takes precedence, so the text box is hidden while one is loaded.
             loaded = file_input.upload(
@@ -196,7 +247,15 @@ def render_interface(initial_loaded_model_id: str | None = None):
                 lambda: ([], _section_list([]), "", gr.update(visible=True)),
                 outputs=[sections_state, section_list, file_status, text_input],
             )
+            sections_state.change(
+                lambda sections: gr.update(visible=bool(sections)), inputs=[sections_state], outputs=[selection_row]
+            )
+            select_all_button.click(select_all_for_gradio, inputs=[sections_state], outputs=[section_list])
+            select_none_button.click(lambda: gr.update(value=[]), outputs=[section_list])
+            merge_button.click(merge_for_gradio, inputs=[files_output], outputs=[merged_output])
             engine_dropdown.change(voices_for_gradio, inputs=[engine_dropdown], outputs=[voice_dropdown, speed_slider])
+            split_radio.change(split_mode_for_gradio, inputs=[split_radio], outputs=[minutes_slider])
+            synthesize_button.click(lambda: None, outputs=[merged_output])
             synthesis = synthesize_button.click(
                 synthesize_for_gradio,
                 inputs=[
@@ -208,6 +267,8 @@ def render_interface(initial_loaded_model_id: str | None = None):
                     engine_dropdown,
                     voice_dropdown,
                     speed_slider,
+                    split_radio,
+                    minutes_slider,
                 ],
                 outputs=[audio_output, files_output, zip_output, status],
             )
@@ -216,7 +277,9 @@ def render_interface(initial_loaded_model_id: str | None = None):
                 outputs=[status],
                 cancels=[synthesis],
             )
-            clear_button.add([file_input, text_input, audio_output, files_output, zip_output, status, file_status])
+            clear_button.add(
+                [file_input, text_input, audio_output, files_output, zip_output, merged_output, status, file_status]
+            )
             clear_button.click(
                 lambda: ([], _section_list([]), gr.update(visible=True)),
                 outputs=[sections_state, section_list, text_input],

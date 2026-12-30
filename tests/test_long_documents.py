@@ -9,7 +9,7 @@ import pytest
 from pydub import AudioSegment
 
 from app import jobs
-from app.document_processing import extract_sections_from_file
+from app.document_processing import _XhtmlText, extract_sections_from_file
 from app.engines import DEFAULT_ENGINE, ENGINES, EdgeEngine, turkish_lower
 from app.sections import Section, finalize_sections, sections_from_plain_text, split_text
 from app.text_processing import clean_text, convert_numbers_to_words
@@ -172,3 +172,77 @@ def test_edge_engine_decodes_audio_and_shortens_pauses(monkeypatch):
     monkeypatch.setattr(EdgeEngine, "_download", lambda self, text, voice: mp3)
     audio = EdgeEngine().speak("Merhaba.", "tr-TR-EmelNeural")
     assert 2.3 < len(audio) / EdgeEngine.sample_rate < 3.0  # 3.5 s with a 1.5 s pause in the input
+
+
+def test_pdf_footnotes_and_page_numbers_are_removed(tmp_path):
+    canvas = pytest.importorskip("reportlab.pdfgen.canvas")
+    path = str(tmp_path / "d.pdf")
+    pdf = canvas.Canvas(path)
+    for number in range(1, 4):
+        pdf.setFont("Helvetica", 12)
+        word = ["alpha", "bravo", "charlie"][number - 1]
+        for line in range(12):
+            pdf.drawString(50, 750 - line * 18, f"Line {line} of page {word} has enough ordinary words in it.")
+        pdf.drawString(50, 500, "A claim")
+        pdf.setFont("Helvetica", 7)
+        pdf.drawString(50 + pdf.stringWidth("A claim", "Helvetica", 12), 505, "7")
+        pdf.setFont("Helvetica", 12)
+        pdf.drawString(100, 500, "continues here.")
+        pdf.setFont("Helvetica", 8)
+        pdf.drawString(50, 120, "7 Footnote explaining the claim in small print.")
+        pdf.drawString(50, 108, "Second line of the same footnote.")
+        pdf.setFont("Helvetica", 12)
+        pdf.drawString(300, 30, str(40 + number))
+        pdf.showPage()
+    pdf.save()
+    text = " ".join(s.text for s in extract_sections_from_file(path))
+    assert "A claim continues here." in text
+    assert "Footnote" not in text and "Second line" not in text
+    assert not re.search(r"4[123]|claim ?7", text)
+
+
+def test_epub_and_markdown_footnotes_are_removed(tmp_path):
+    parser = _XhtmlText()
+    parser.feed('<p>Metin<a epub:type="noteref">1</a> sürer.</p><aside epub:type="footnote"><p>Not.</p></aside>')
+    assert " ".join("".join(parser.parts).split()) == "Metin sürer."
+    path = tmp_path / "a.md"
+    path.write_text(f"{BODY} Kanıt[^1].\n\n[^1]: Dipnot metni.\n", encoding="utf-8")
+    text = extract_sections_from_file(str(path))[0].text
+    assert "Kanıt." in text and "Dipnot" not in text
+
+
+def test_timed_job_splits_by_duration_and_resumes(tmp_path):
+    sections = [Section("Bir", "Elma yedim. " * 100), Section("İki", "Armut aldım. " * 100)]
+
+    class Second(_FakeEngine):
+        def speak(self, chunk, voice):
+            super().speak(chunk, voice)
+            return np.zeros(self.sample_rate, dtype=np.float32)  # one second per chunk
+
+    directory = str(tmp_path / "job")
+    run = jobs.run_timed_job(sections, [0, 1], directory, Second(), "v", False, minutes=2 / 60)
+    for progress in run:
+        if progress.files:
+            break
+    run.close()
+    assert not [f for f in os.listdir(directory) if f.endswith(".part")]
+    last = list(jobs.run_timed_job(sections, [0, 1], directory, Second(), "v", False, minutes=2 / 60))[-1]
+    assert last.reused == 1 and last.chunk == last.chunk_count
+    assert len(last.files) == (last.chunk_count + 1) // 2  # two one-second chunks per file
+
+
+def test_merge_joins_files_in_order(tmp_path):
+    files = []
+    for index, seconds in enumerate((1, 2)):
+        path = tmp_path / f"{index}-o'nun.mp3"
+        command = [AudioSegment.converter, "-loglevel", "error", "-f", "lavfi", "-i", f"sine=d={seconds}", str(path)]
+        subprocess.run(command, check=True)
+        files.append(str(path))
+    merged = jobs.merge_mp3(files, str(tmp_path / "jobs"))
+    assert 2.9 < len(AudioSegment.from_mp3(merged)) / 1000 < 3.3
+    assert os.listdir(os.path.dirname(merged)) == ["birlesik.mp3"]
+
+
+def test_pocket_starts_with_female_3():
+    assert ENGINES["pocket"].default_voice == "female_3"
+    assert "female_3" in ENGINES["pocket"].voices.values()
