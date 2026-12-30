@@ -109,6 +109,17 @@ uv run ruff check app main.py
 uv run ruff format app main.py
 ```
 
+### Testler
+
+```bash
+uv run pytest                                    # tüm testler
+uv run pytest tests/test_long_documents.py       # tek dosya
+uv run pytest -k edge                            # adında "edge" geçenler
+```
+
+Testler için `ffmpeg` kurulu olmalıdır. Ses modelleri indirilmez ve internet servisleri çağrılmaz; motorlar
+testlerde taklit edilir.
+
 ## Proje Yapısı
 
 ```text

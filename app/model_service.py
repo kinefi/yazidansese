@@ -10,18 +10,23 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 from transformers import AutoTokenizer, VitsModel
 
 from app.logger import logger
+
 from .config import CACHE_DIR, DEVICE, HF_TOKEN
 
 
 def _ensure_tokenizer_runtime() -> None:
     """Install the tokenizer backends required by some Hugging Face TTS models."""
+    missing = []
     for module_name in ("sentencepiece", "tiktoken"):
         try:
             importlib.import_module(module_name)
         except ImportError:
-            logger.warning("Missing tokenizer backend %s; attempting automatic install.", module_name)
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", module_name])
-            importlib.invalidate_caches()
+            missing.append(module_name)
+
+    if missing:
+        logger.warning("Missing tokenizer backends %s; attempting automatic install.", ", ".join(missing))
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", *missing])
+        importlib.invalidate_caches()
 
 
 # ── Model loading (singleton) ─────────────────────────────────────────────────
